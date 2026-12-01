@@ -1,0 +1,7 @@
+Package: com.local.otagent
+Name: OTAAgent
+Version: 1.0
+Architecture: iphoneos-arm
+Description: Receives MobileAsset plist and applies it with root privileges for delay OTA.
+Maintainer: local
+Depends: firmware (>= 14.0)

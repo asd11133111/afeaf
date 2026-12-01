@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>MobileAssetAssetAudience</key><string>c724cb61-e974-42d3-a911-ffd4dce11eda</string>
+  <key>MobileAssetSUAllowOSVersionChange</key><false/>
+  <key>MobileAssetSUAllowSameVersionFullReplacement</key><false/>
+  <key>MobileAssetServerURL-com.apple.MobileAsset.SoftwareUpdate</key><string>https://mesu.apple.com/assets/tvOS15DeveloperSeed</string>
+  <key>MobileAssetServerURL-com.apple.MobileAsset.MobileSoftwareUpdate.UpdateBrain</key><string>https://mesu.apple.com/assets/tvOS15DeveloperSeed</string>
+  <key>MobileAssetServerURL-com.apple.MobileAsset.RecoveryOSUpdate</key><string>https://mesu.apple.com/assets/tvOS15DeveloperSeed</string>
+  <key>MobileAssetServerURL-com.apple.MobileAsset.RecoveryOSUpdateBrain</key><string>https://mesu.apple.com/assets/tvOS15DeveloperSeed</string>
+</dict></plist>
