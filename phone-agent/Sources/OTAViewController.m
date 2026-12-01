@@ -55,7 +55,7 @@
     [self.view addSubview:self.logView];
 
     self.server = [[OTAHTTPServer alloc] init];
-    __weak typeof(self) wf = self;
+    __unsafe_unretained typeof(self) wf = self;
     self.server.onLog = ^(NSString *line) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [wf appendLog:line];
