@@ -1,0 +1,426 @@
+============================================================
+编译失败修复说明（2026-12-01）
+============================================================
+
+日志里有 2 个真正的编译错误：
+
+1) OTARootHelper.m 第 104 行：
+   "NSString may not respond to unsignedLongLongValue"
+   原因：size 被声明成 NSString，却当成数字用；格式符 %@ 和参数类型也不匹配。
+   改法：size 改成 NSNumber，格式符改成 %llu。
+
+2) OTAViewController.m 第 57 行：
+   "cannot create __weak reference in file using manual reference counting"
+   原因：代码按 ARC 写（用了 __weak），但工程默认是手动引用计数 MRC。
+   改法：在 Makefile 加一行 OTAAgent_ARC = yes 开启 ARC。
+
+另外做了几处兼容性加固（防止换 SDK 后再报新错）：
+- TARGET 部署目标 14.0 降到 12.0（兼容旧 SDK）
+- 去掉 iOS 13 才有的 systemBackgroundColor / secondarySystemBackgroundColor / UIFontWeightSemibold
+- 补上 string.h / stdint.h / stdlib.h / QuartzCore.h 头文件
+
+下面 4 个文件都给出了【完整内容】。请在 GitHub 网页上逐个打开、全选删除旧内容、粘贴新内容、Commit changes。
+4 个都要替换，别漏。
+
+============================================================
+文件 1/4：phone-agent/Makefile
+============================================================
+TARGET := iphone:clang:latest:12.0
+ARCHS = arm64
+
+# 直接产出 IPA（TrollStore 用），而不是 .deb
+PACKAGE_FORMAT = ipa
+
+include $(THEOS)/makefiles/common.mk
+
+APPLICATION_NAME = OTAAgent
+
+OTAAgent_FILES = $(wildcard Sources/*.m)
+OTAAgent_FRAMEWORKS = UIKit Foundation
+OTAAgent_ARC = yes
+# ldid 伪签并附带 entitlements（TrollStore 安装时保留这些权限）
+OTAAgent_CODESIGN_FLAGS = -Sentitlements.plist
+
+include $(THEOS_MAKE_PATH)/application.mk
+
+============================================================
+文件 2/4：phone-agent/Sources/OTARootHelper.m
+============================================================
+#import "OTARootHelper.h"
+#import <spawn.h>
+#import <sys/wait.h>
+#import <unistd.h>
+#import <string.h>
+#import <stdlib.h>
+
+// 与 TrollStore TSUtil.m 完全一致的提权方式
+#define POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE 1
+extern int posix_spawnattr_set_persona_np(const posix_spawnattr_t * __restrict, uid_t, uint32_t);
+extern int posix_spawnattr_set_persona_uid_np(const posix_spawnattr_t * __restrict, uid_t);
+extern int posix_spawnattr_set_persona_gid_np(const posix_spawnattr_t * __restrict, gid_t);
+
+static NSString *const kManagedDir  = @"/var/Managed Preferences/mobile";
+static NSString *const kManagedFile = @"/var/Managed Preferences/mobile/com.apple.MobileAsset.plist";
+
+@implementation OTARootHelper
+
+// 抄自 TrollStore spawnRoot：把子进程 uid/gid 设为 0
++ (NSString *)runRootCommand:(NSString *)command {
+    NSArray *args = @[@"-c", command];
+    NSString *shell = @"/bin/sh";
+
+    NSMutableArray *argsM = args.mutableCopy ?: [NSMutableArray new];
+    [argsM insertObject:shell atIndex:0];
+    NSUInteger argCount = argsM.count;
+    char **argsC = (char **)calloc(argCount + 1, sizeof(char *));
+    for (NSUInteger i = 0; i < argCount; i++) {
+        argsC[i] = strdup([argsM[i] UTF8String]);
+    }
+    argsC[argCount] = NULL;
+
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_set_persona_np(&attr, 99, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE);
+    posix_spawnattr_set_persona_uid_np(&attr, 0);
+    posix_spawnattr_set_persona_gid_np(&attr, 0);
+
+    posix_spawn_file_actions_t action;
+    posix_spawn_file_actions_init(&action);
+    int outPipe[2];
+    pipe(outPipe);
+    posix_spawn_file_actions_adddup2(&action, outPipe[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&action, outPipe[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&action, outPipe[0]);
+
+    pid_t pid;
+    int spawnError = posix_spawn(&pid, [shell UTF8String], &action, &attr,
+                                 (char *const *)argsC, NULL);
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&action);
+    for (NSUInteger i = 0; i < argCount; i++) free(argsC[i]);
+    free(argsC);
+
+    if (spawnError != 0) {
+        close(outPipe[0]);
+        close(outPipe[1]);
+        return [NSString stringWithFormat:@"spawn 失败: %d（检查 persona-mgmt 权限）", spawnError];
+    }
+
+    close(outPipe[1]);
+    NSMutableData *outData = [NSMutableData data];
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(outPipe[0], buf, sizeof(buf))) > 0) {
+        [outData appendBytes:buf length:n];
+    }
+    close(outPipe[0]);
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    NSString *output = [[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding] ?: @"";
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return [NSString stringWithFormat:@"退出码 %d\n%@", code, output];
+}
+
++ (NSString *)installPlistAtPath:(NSString *)srcPath result:(BOOL *)success {
+    // 路径含空格，全部用单引号包裹；先建目录再复制再改权限
+    NSString *cmd = [NSString stringWithFormat:
+        @"mkdir -p '%@' && cp -f '%@' '%@' && chown root:wheel '%@' && chmod 644 '%@' && echo INSTALL_OK",
+        kManagedDir, srcPath, kManagedFile, kManagedFile, kManagedFile];
+    NSString *out = [self runRootCommand:cmd];
+    if (success) *success = [out containsString:@"INSTALL_OK"];
+    return out;
+}
+
++ (NSString *)removeManagedPlistResult:(BOOL *)success {
+    NSString *cmd = [NSString stringWithFormat:
+        @"rm -f '%@' && echo REMOVE_OK", kManagedFile];
+    NSString *out = [self runRootCommand:cmd];
+    if (success) *success = [out containsString:@"REMOVE_OK"];
+    return out;
+}
+
++ (NSString *)statusText {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:kManagedFile]) {
+        return @"目标 plist 不存在（尚未安装）";
+    }
+    NSDictionary *attr = [fm attributesOfItemAtPath:kManagedFile error:nil];
+    NSString *owner = attr[NSFileOwnerAccountName] ?: @"?";
+    NSString *group = attr[NSFileGroupOwnerAccountName] ?: @"?";
+    NSNumber *mode = attr[NSFilePosixPermissions];
+    NSNumber *size = attr[NSFileSize];
+    return [NSString stringWithFormat:@"已安装 · 所有者 %@:%@ · 权限 %04o · %llu 字节",
+            owner, group, [mode unsignedShortValue], [size unsignedLongLongValue]];
+}
+
+@end
+
+============================================================
+文件 3/4：phone-agent/Sources/OTAViewController.m
+============================================================
+#import "OTAViewController.h"
+#import "OTAHTTPServer.h"
+#import "OTARootHelper.h"
+#import <QuartzCore/QuartzCore.h>
+
+@interface OTAViewController ()
+@property (nonatomic, strong) OTAHTTPServer *server;
+@property (nonatomic, strong) UILabel *addrLabel;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UITextView *logView;
+@end
+
+@implementation OTAViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"OTAAgent";
+    self.view.backgroundColor = [UIColor whiteColor];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 100, self.view.bounds.size.width - 40, 30)];
+    title.text = @"延迟 OTA 文件接收器";
+    title.font = [UIFont systemFontOfSize:20];
+    title.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:title];
+
+    self.addrLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 145, self.view.bounds.size.width - 40, 60)];
+    self.addrLabel.numberOfLines = 0;
+    self.addrLabel.font = [UIFont systemFontOfSize:13];
+    self.addrLabel.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:self.addrLabel];
+
+    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, 215, self.view.bounds.size.width - 40, 50)];
+    self.statusLabel.numberOfLines = 0;
+    self.statusLabel.font = [UIFont systemFontOfSize:13];
+    self.statusLabel.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:self.statusLabel];
+
+    UIButton *checkBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    checkBtn.frame = CGRectMake(40, 280, (self.view.bounds.size.width - 120) / 2, 44);
+    [checkBtn setTitle:@"刷新状态" forState:UIControlStateNormal];
+    [checkBtn addTarget:self action:@selector(refreshStatus) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:checkBtn];
+
+    UIButton *removeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    removeBtn.frame = CGRectMake(self.view.bounds.size.width / 2 + 20, 280, (self.view.bounds.size.width - 120) / 2, 44);
+    [removeBtn setTitle:@"删除 plist（复原）" forState:UIControlStateNormal];
+    [removeBtn addTarget:self action:@selector(removePlist) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:removeBtn];
+
+    self.logView = [[UITextView alloc] initWithFrame:CGRectMake(20, 345, self.view.bounds.size.width - 40, 260)];
+    self.logView.editable = NO;
+    self.logView.font = [UIFont systemFontOfSize:12];
+    self.logView.backgroundColor = [UIColor colorWithWhite:0.94 alpha:1];
+    self.logView.layer.cornerRadius = 8;
+    [self.view addSubview:self.logView];
+
+    self.server = [[OTAHTTPServer alloc] init];
+    __weak typeof(self) wf = self;
+    self.server.onLog = ^(NSString *line) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [wf appendLog:line];
+        });
+    };
+    NSError *err = nil;
+    BOOL ok = [self.server startOnPort:9488 error:&err];
+    if (ok) {
+        self.addrLabel.text = [NSString stringWithFormat:@"服务已启动\nhttp://%@:%d\n请保持此 App 在前台",
+                               [self.server localIP], [self.server boundPort]];
+        [self appendLog:[NSString stringWithFormat:@"监听 %@:%d", [self.server localIP], [self.server boundPort]]];
+    } else {
+        self.addrLabel.text = [NSString stringWithFormat:@"服务启动失败：%@", err.localizedDescription];
+    }
+    [self refreshStatus];
+}
+
+- (void)appendLog:(NSString *)line {
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"HH:mm:ss";
+    NSString *ts = [fmt stringFromDate:[NSDate date]];
+    self.logView.text = [NSString stringWithFormat:@"[%@] %@\n%@", ts, line, self.logView.text];
+}
+
+- (void)refreshStatus {
+    self.statusLabel.text = [OTARootHelper statusText];
+}
+
+- (void)removePlist {
+    BOOL ok = NO;
+    NSString *out = [OTARootHelper removeManagedPlistResult:&ok];
+    [self appendLog:[NSString stringWithFormat:@"删除：%@", ok ? @"成功" : @"失败"]];
+    [self appendLog:out];
+    [self refreshStatus];
+}
+
+@end
+
+============================================================
+文件 4/4：phone-agent/Sources/OTAHTTPServer.m
+============================================================
+#import "OTAHTTPServer.h"
+#import "OTARootHelper.h"
+#import <sys/socket.h>
+#import <netinet/in.h>
+#import <arpa/inet.h>
+#import <ifaddrs.h>
+#import <unistd.h>
+#import <string.h>
+#import <stdint.h>
+
+@interface OTAHTTPServer ()
+@property (nonatomic, assign) int listenFD;
+@property (nonatomic, assign) uint16_t port;
+@end
+
+@implementation OTAHTTPServer
+
+- (NSString *)localIP {
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) != 0) return @"127.0.0.1";
+    NSString *result = nil;
+    for (struct ifaddrs *ifa = interfaces; ifa; ifa = ifa->ifa_next) {
+        if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET &&
+            strcmp(ifa->ifa_name, "en0") == 0) {
+            struct sockaddr_in *addr = (struct sockaddr_in *)ifa->ifa_addr;
+            result = [NSString stringWithUTF8String:inet_ntoa(addr->sin_addr)];
+            break;
+        }
+    }
+    freeifaddrs(interfaces);
+    return result ?: @"127.0.0.1";
+}
+
+- (BOOL)startOnPort:(uint16_t)port error:(NSError **)error {
+    self.port = port;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        if (error) *error = [NSError errorWithDomain:@"OTAAgent" code:1 userInfo:@{NSLocalizedDescriptionKey:@"socket 创建失败"}];
+        return NO;
+    }
+    int yes = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = INADDR_ANY;
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        if (error) *error = [NSError errorWithDomain:@"OTAAgent" code:2 userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"端口 %d 绑定失败", port]}];
+        close(fd);
+        return NO;
+    }
+    if (listen(fd, 8) < 0) {
+        if (error) *error = [NSError errorWithDomain:@"OTAAgent" code:3 userInfo:@{NSLocalizedDescriptionKey:@"listen 失败"}];
+        close(fd);
+        return NO;
+    }
+    self.listenFD = fd;
+
+    dispatch_queue_t q = dispatch_queue_create("com.local.otagent.http", DISPATCH_QUEUE_CONCURRENT);
+    dispatch_async(q, ^{
+        while (1) {
+            struct sockaddr_in clientAddr;
+            socklen_t len = sizeof(clientAddr);
+            int cfd = accept(self.listenFD, (struct sockaddr *)&clientAddr, &len);
+            if (cfd < 0) break;
+            dispatch_async(q, ^{
+                [self handleClient:cfd];
+            });
+        }
+    });
+    return YES;
+}
+
+- (uint16_t)boundPort { return self.port; }
+
+// 极简 HTTP：读取请求 → 按路径分发 → 返回 200 文本
+- (void)handleClient:(int)fd {
+    @autoreleasepool {
+        NSMutableData *buf = [NSMutableData data];
+        char tmp[8192];
+        NSString *header = nil;
+        NSUInteger contentLength = 0;
+        NSUInteger headerEnd = NSNotFound;
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];
+
+        while ([deadline timeIntervalSinceNow] > 0) {
+            NSString *s = [[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding];
+            NSRange r = [s rangeOfString:@"\r\n\r\n"];
+            if (r.location != NSNotFound) {
+                header = [s substringToIndex:r.location];
+                headerEnd = r.location + 4;
+                for (NSString *line in [header componentsSeparatedByString:@"\r\n"]) {
+                    if ([[line lowercaseString] hasPrefix:@"content-length:"]) {
+                        contentLength = [[[line componentsSeparatedByString:@":"] lastObject] integerValue];
+                    }
+                }
+                break;
+            }
+            ssize_t n = read(fd, tmp, sizeof(tmp));
+            if (n <= 0) break;
+            [buf appendBytes:tmp length:n];
+        }
+        if (!header || headerEnd == NSNotFound) { close(fd); return; }
+
+        NSString *method = @"", *path = @"/";
+        NSArray *lines = [header componentsSeparatedByString:@"\r\n"];
+        if (lines.count) {
+            NSArray *parts = [lines[0] componentsSeparatedByString:@" "];
+            if (parts.count > 1) { method = parts[0]; path = parts[1]; }
+        }
+
+        while (buf.length < headerEnd + contentLength) {
+            ssize_t n = read(fd, tmp, sizeof(tmp));
+            if (n <= 0) break;
+            [buf appendBytes:tmp length:n];
+        }
+        NSData *body = [NSData data];
+        if (contentLength > 0 && buf.length >= headerEnd + contentLength) {
+            body = [buf subdataWithRange:NSMakeRange(headerEnd, contentLength)];
+        }
+
+        NSString *response;
+        if ([path isEqualToString:@"/status"] && [method isEqualToString:@"GET"]) {
+            response = [OTARootHelper statusText];
+        } else if ([path isEqualToString:@"/install"] && [method isEqualToString:@"POST"]) {
+            if (body.length == 0) {
+                response = @"错误：收到空文件";
+            } else {
+                NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+                NSString *tmpPath = [docs stringByAppendingPathComponent:@"incoming.plist"];
+                [body writeToFile:tmpPath atomically:YES];
+                if (self.onLog) self.onLog([NSString stringWithFormat:@"收到 plist，%lu 字节", (unsigned long)body.length]);
+                BOOL ok = NO;
+                NSString *out = [OTARootHelper installPlistAtPath:tmpPath result:&ok];
+                response = [NSString stringWithFormat:@"%@\n%@", ok ? @"成功" : @"失败", out];
+                if (self.onLog) self.onLog([NSString stringWithFormat:@"安装结果：%@", ok ? @"成功" : @"失败"]);
+            }
+        } else if ([path isEqualToString:@"/remove"] && [method isEqualToString:@"POST"]) {
+            BOOL ok = NO;
+            NSString *out = [OTARootHelper removeManagedPlistResult:&ok];
+            response = [NSString stringWithFormat:@"%@\n%@", ok ? @"成功" : @"失败", out];
+        } else {
+            response = @"OTAAgent 运行中。GET /status | POST /install (plist body) | POST /remove";
+        }
+
+        NSString *full = [NSString stringWithFormat:
+            @"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n%@",
+            (unsigned long)response.length, response];
+        NSData *data = [full dataUsingEncoding:NSUTF8StringEncoding];
+        write(fd, data.bytes, data.length);
+        close(fd);
+    }
+}
+
+@end
+
+============================================================
+替换完 4 个文件后：
+============================================================
+回到 Actions → Build OTAAgent IPA → Run workflow，重新编译。
+
+如果还有红色错误，点进去把 error: 开头的那几行发给我。
+（注意：要发 "error:" 那几行，不要只发下面 make: *** 的汇总。）

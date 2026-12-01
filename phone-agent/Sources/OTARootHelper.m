@@ -2,6 +2,8 @@
 #import <spawn.h>
 #import <sys/wait.h>
 #import <unistd.h>
+#import <string.h>
+#import <stdlib.h>
 
 // 与 TrollStore TSUtil.m 完全一致的提权方式
 #define POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE 1
@@ -99,8 +101,8 @@ static NSString *const kManagedFile = @"/var/Managed Preferences/mobile/com.appl
     NSString *owner = attr[NSFileOwnerAccountName] ?: @"?";
     NSString *group = attr[NSFileGroupOwnerAccountName] ?: @"?";
     NSNumber *mode = attr[NSFilePosixPermissions];
-    NSString *size = attr[NSFileSize];
-    return [NSString stringWithFormat:@"已安装 · 所有者 %@:%@ · 权限 %04o · %@ 字节",
+    NSNumber *size = attr[NSFileSize];
+    return [NSString stringWithFormat:@"已安装 · 所有者 %@:%@ · 权限 %04o · %llu 字节",
             owner, group, [mode unsignedShortValue], [size unsignedLongLongValue]];
 }
 

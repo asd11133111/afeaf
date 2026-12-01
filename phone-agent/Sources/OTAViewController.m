@@ -1,6 +1,7 @@
 #import "OTAViewController.h"
 #import "OTAHTTPServer.h"
 #import "OTARootHelper.h"
+#import <QuartzCore/QuartzCore.h>
 
 @interface OTAViewController ()
 @property (nonatomic, strong) OTAHTTPServer *server;
@@ -14,11 +15,11 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"OTAAgent";
-    self.view.backgroundColor = [UIColor systemBackgroundColor];
+    self.view.backgroundColor = [UIColor whiteColor];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 100, self.view.bounds.size.width - 40, 30)];
     title.text = @"延迟 OTA 文件接收器";
-    title.font = [UIFont systemFontOfSize:20 weight:UIFontWeightSemibold];
+    title.font = [UIFont systemFontOfSize:20];
     title.textAlignment = NSTextAlignmentCenter;
     [self.view addSubview:title];
 
@@ -49,7 +50,7 @@
     self.logView = [[UITextView alloc] initWithFrame:CGRectMake(20, 345, self.view.bounds.size.width - 40, 260)];
     self.logView.editable = NO;
     self.logView.font = [UIFont systemFontOfSize:12];
-    self.logView.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    self.logView.backgroundColor = [UIColor colorWithWhite:0.94 alpha:1];
     self.logView.layer.cornerRadius = 8;
     [self.view addSubview:self.logView];
 

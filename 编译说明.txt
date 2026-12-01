@@ -1,0 +1,99 @@
+========================================
+OTAAgent 全自动方案 · 编译与使用说明 v2.0
+========================================
+
+【重要前提】
+1. 手机端 App 直接产出 IPA（不是 deb），用 TrollStore 安装。
+   这是唯一能让 App 保留 root 提权权限（persona-mgmt）的安装方式。
+2. 电脑端内置两个配置文件，数据线连接后一键推送，不需要 Filza 手动放文件。
+3. 本方案解决的是"一键把 plist 写进系统目录"，不代表延迟升级一定成功。
+   18.7.8 是 Alternate 版本，官方要求 iOS 14.5+；14.2 绕过是否成功仍需实测。
+   窗口过期时间 2026-12-13。
+
+========================================
+一、得到 OTAAgent IPA（两条路，任选其一）
+========================================
+
+【路线 A：云编译，不需要 Mac —— 推荐】
+1. 注册 GitHub 账号，新建一个空仓库（例如 ota-agent）。
+2. 把本工程整个目录上传上去，必须包含这两个文件夹：
+   phone-agent/     （App 源码）
+   .github/workflows/build-ipa.yml  （云编译配置，注意是隐藏文件夹，要一起传）
+3. 打开仓库的 Actions 标签页 → 左侧选 "Build OTAAgent IPA" →
+   右侧点 Run workflow → 再点绿色 Run workflow 按钮。
+4. 等几分钟跑完，在本次运行页面底部 Artifacts 里下载 OTAAgent-IPA（zip，
+   解压得到 .ipa，重命名为 OTAAgent.tipa 也行）。
+
+【路线 B：本地编译（需要 macOS + Theos）】
+1. 安装 Theos：
+   bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
+2. cd phone-agent
+3. make clean && make package FINALPACKAGE=1
+4. 产物在 phone-agent/packages/ 下的 .ipa。
+   Makefile 里已写 PACKAGE_FORMAT = ipa，并带 ldid -Sentitlements.plist 伪签。
+   TrollStore 安装时会保留这些 entitlements（含 com.apple.private.persona-mgmt）。
+
+========================================
+二、手机端安装（只需一次）
+========================================
+1. 手机必须已装 TrollStore（支持 iOS 14.0 beta 2 - 16.6.1 / 17.0）。
+2. 用 TrollStore 打开 OTAAgent IPA → Install。
+   ★ 不要用 App Store / 普通自签安装，那样没有 root 提权能力。
+3. 打开 OTAAgent，保持在前台，屏幕显示服务已启动（端口 9488）。
+
+========================================
+三、电脑端（Windows，Python 3）
+========================================
+1. 命令行安装 USB 通信依赖：
+   pip install pymobiledevice3
+   另需安装 iTunes（提供 Apple USB 驱动）；Win7/8 可能需要 iCloud 或独立的
+   Apple Mobile Device Support 驱动。
+
+2. 双击 pc/启动电脑端.bat，浏览器自动打开控制台 http://127.0.0.1:8848/
+   软件启动时已自动生成两个内置配置文件：
+   output/delay-90.mobileconfig
+   output/com.apple.MobileAsset.plist
+
+3. 用数据线连接手机，iPhone 上点「信任此电脑」。
+
+4. 控制台操作：
+   - 点「检测 USB 设备」确认能看到设备序列号。
+   - 点「启动数据线通道」（内部把电脑 19488 端口转发到手机 9488）。
+   - 点「生成文件 + 推送 plist + 查状态」一键完成。
+   全程走数据线，不需要 Wi-Fi、不需要手输 IP、不需要 Filza。
+
+========================================
+四、完整流程
+========================================
+[手机]
+a. TrollStore 装 OTAAgent，打开保持前台。
+b. 用 Supervise.tipa（巨魔版）开启监督，重启，确认设置顶部出现"受监督管理"。
+
+[电脑控制台]
+c. 数据线连接，启动数据线通道。
+d. 点一键推送。状态里应显示 plist 权限 644 root:wheel。
+e. 90 天延迟描述文件仍需手机 Safari 打开控制台显示的局域网地址下载安装
+   （iOS 唯一合法入口，无法用 USB 静默安装）；或用 iMazing 通过 USB 推送。
+
+[手机]
+f. 重启手机 → 设置 → 通用 → 软件更新，看是否出现 iOS 18.7.8 (22H352)。
+
+[升级成功后清理]
+g. 控制台点「删除 plist」。
+h. 设置里删除 delay-90.mobileconfig 描述文件。
+i. 用 Supervise 关闭监督。
+j. 关闭自动更新。
+
+========================================
+五、失败排查
+========================================
+- 「检测 USB 设备」为空：装 iTunes 驱动、换原装数据线、iPhone 点信任。
+- 转发成功但推送"连接失败"：手机 OTAAgent 不在前台，或被系统杀掉后台，
+  重新打开 App 再试（iOS 会限制后台 socket）。
+- 推送成功但软件更新没有 18.7.8：
+  1) 确认监督已开（设置顶部有"受监督管理"）。
+  2) 确认描述文件已安装（设置 → 通用 → VPN 与设备管理）。
+  3) 确认 plist 权限为 644 root:wheel（控制台查状态）。
+  4) 若都正确仍不显示：说明 iOS 14.2 上此绕过无效（18.7.8 要求 14.5+），
+     这条路走不通，只能越狱后用 OTADelay/Dahlia。
+- 升级失败的回滚：控制台点「删除 plist」即可完全复原，不损坏系统。

@@ -5,6 +5,8 @@
 #import <arpa/inet.h>
 #import <ifaddrs.h>
 #import <unistd.h>
+#import <string.h>
+#import <stdint.h>
 
 @interface OTAHTTPServer ()
 @property (nonatomic, assign) int listenFD;
