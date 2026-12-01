@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadDescription</key><string>Configures restrictions</string>
+      <key>PayloadDisplayName</key><string>Restrictions</string>
+      <key>PayloadIdentifier</key><string>E4482F74-98B6-4A97-A1B6-C4292D81A705</string>
+      <key>PayloadType</key><string>com.apple.applicationaccess</string>
+      <key>PayloadUUID</key><string>E4482F74-98B6-4A97-A1B6-C4292D81A705</string>
+      <key>PayloadVersion</key><integer>1</integer>
+      <key>allowUIConfigurationProfileInstallation</key><true/>
+      <key>allowEraseContentAndSettings</key><true/>
+      <key>allowFindMyDevice</key><true/>
+      <key>enforcedSoftwareUpdateDelay</key><integer>90</integer>
+      <key>forceDelayedSoftwareUpdates</key><true/>
+      <key>ratingRegion</key><string>us</string>
+    </dict>
+  </array>
+  <key>PayloadDescription</key><string>Delay updates for 90 days</string>
+  <key>PayloadDisplayName</key><string>OTA Delay - 90 Days</string>
+  <key>PayloadIdentifier</key><string>DhinakGOTADelay</string>
+  <key>PayloadOrganization</key><string>Delay OTA Toolkit</string>
+  <key>PayloadRemovalDisallowed</key><false/>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadUUID</key><string>F8457CD4-17F4-4F27-9DA1-A0BF8FC0EC12</string>
+  <key>PayloadVersion</key><integer>1</integer>
+</dict>
+</plist>
